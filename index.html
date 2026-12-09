@@ -697,7 +697,7 @@
                     </div>
                     <div>
                         <h3 class="text-lg font-extrabold text-slate-900 dark:text-white">כניסת מנהל</h3>
-                        <p class="text-xs text-slate-500 dark:text-slate-400">הזן סיסמה לפתיחת אפשרויות עריכה ועדכון</p>
+                        <p class="text-xs text-slate-500 dark:text-slate-400">התחבר עם חשבון המנהל לפתיחת אפשרויות עריכה ועדכון</p>
                     </div>
                 </div>
                 <button onclick="closeModal('password-modal')" class="text-slate-400 hover:text-slate-600 dark:hover:text-white p-2 rounded-lg">
@@ -707,9 +707,14 @@
 
             <form onsubmit="handlePasswordSubmit(event)" class="space-y-4">
                 <div>
-                    <label for="admin-password-input" class="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">סיסמת עריכה</label>
+                    <label for="admin-email-input" class="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">מייל</label>
+                    <input type="email" id="admin-email-input" required autocomplete="username" placeholder="name@example.com" dir="ltr"
+                        class="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none transition text-left font-mono">
+                </div>
+                <div>
+                    <label for="admin-password-input" class="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">סיסמה</label>
                     <div class="relative">
-                        <input type="password" id="admin-password-input" required placeholder="הזן סיסמה..." dir="ltr"
+                        <input type="password" id="admin-password-input" required autocomplete="current-password" placeholder="הזן סיסמה..." dir="ltr"
                             class="w-full px-4 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white outline-none transition text-left font-mono">
                         <button type="button" onclick="togglePasswordVisibility()" class="absolute inset-y-0 right-3 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200" title="הצג/הסתר סיסמה">
                             <i id="password-eye-icon" class="fa-regular fa-eye"></i>
@@ -725,7 +730,7 @@
                     <button type="button" onclick="closeModal('password-modal')" class="px-4 py-2.5 rounded-xl text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition">
                         ביטול
                     </button>
-                    <button type="submit" class="px-5 py-2.5 rounded-xl text-sm font-bold bg-accent-600 hover:bg-accent-700 text-white shadow-xs transition">
+                    <button type="submit" id="admin-login-submit" class="px-5 py-2.5 rounded-xl text-sm font-bold bg-accent-600 hover:bg-accent-700 disabled:opacity-60 text-white shadow-xs transition">
                         כניסה
                     </button>
                 </div>
@@ -1091,26 +1096,19 @@
     <!-- Application Logic & Firestore / LocalStorage Sync -->
     <script type="module">
         import { initializeApp, getApps, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, signInWithEmailAndPassword, signOut, onAuthStateChanged, setPersistence, browserSessionPersistence } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
         import { getFirestore, doc, setDoc, onSnapshot, collection, addDoc, updateDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
-        // Cryptographic verifier (PBKDF2-HMAC-SHA256, 150,000 iterations)
-        const AUTH_CRYPTO = Object.freeze({
-            saltHex: "d7afdc69ddd11d55fa58386988b320e5",
-            hashHex: "ef590659f2268f998e39a39d94b84f3879c6ce201d05ec6229513da2473ca63c",
-            iterations: 150000
-        });
+        // The admin is a real Firebase Authentication account (Email/Password).
+        // Paste that account's UID here (Firebase Console > Authentication > Users).
+        // This only decides whether the editing buttons are shown: the real protection
+        // is in the Firestore security rules (firestore.rules), which allow writes from this UID only.
+        const ADMIN_UID = "O8zPRyBAsYdgrHxa8Kgdoz8NZeH3";
 
         const STORAGE_KEY = "aac_bella_english_landing_v4";
         const CLOUD_CONFIG_STORAGE_KEY = "aac_bella_firebase_cfg_v1";
-        const SESSION_AUTH_KEY = "aac_bella_admin_session_v2";
-        const LOCKOUT_STORAGE_KEY = "aac_bella_login_guard_v1";
         const UI_PREFS_KEY = "aac_bella_ui_prefs_v1";
         const WIDGET_POS_KEY = "aac_bella_cal_widget_pos_v1";
-
-        const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
-        const MAX_FAILED_ATTEMPTS = 5;
-        const LOCKOUT_DURATION_MS = 5 * 60 * 1000;
 
         // HTML escaping table.
         // The entities are assembled from String.fromCharCode(38) on purpose: if they were
@@ -1220,7 +1218,6 @@
 
         let state = {
             isAdmin: false,
-            adminProofHash: "",
             activeFilter: "all",
             searchQuery: "",
             hideCompleted: false,
@@ -1241,6 +1238,7 @@
         let currentUser = null;
         let unsubSettings = null;
         let unsubEvents = null;
+        let unsubAuth = null;
         const appId = typeof __app_id !== 'undefined' ? __app_id : 'aac-bella-english-course';
 
         // ==================== UI THEME & DARK MODE ====================
@@ -1435,73 +1433,6 @@
 
         // ==================== SECURITY & CRYPTO HELPERS ====================
 
-        function hexToBytes(hex) {
-            const bytes = new Uint8Array(hex.length / 2);
-            for (let i = 0; i < hex.length; i += 2) {
-                bytes[i / 2] = parseInt(hex.substring(i, i + 2), 16);
-            }
-            return bytes;
-        }
-
-        function bytesToHex(buffer) {
-            return Array.from(new Uint8Array(buffer))
-                .map(b => b.toString(16).padStart(2, '0'))
-                .join('');
-        }
-
-        function constantTimeEqual(a, b) {
-            if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
-                return false;
-            }
-            let diff = 0;
-            for (let i = 0; i < a.length; i++) {
-                diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-            }
-            return diff === 0;
-        }
-
-        async function derivePasswordHash(password) {
-            const enc = new TextEncoder();
-            const keyMaterial = await window.crypto.subtle.importKey(
-                "raw",
-                enc.encode(password),
-                { name: "PBKDF2" },
-                false,
-                ["deriveBits"]
-            );
-            const derivedBits = await window.crypto.subtle.deriveBits(
-                {
-                    name: "PBKDF2",
-                    salt: hexToBytes(AUTH_CRYPTO.saltHex),
-                    iterations: AUTH_CRYPTO.iterations,
-                    hash: "SHA-256"
-                },
-                keyMaterial,
-                256
-            );
-            return bytesToHex(derivedBits);
-        }
-
-        function getLoginGuardState() {
-            try {
-                const raw = localStorage.getItem(LOCKOUT_STORAGE_KEY);
-                if (!raw) return { failures: 0, lockedUntil: 0 };
-                const parsed = JSON.parse(raw);
-                return {
-                    failures: Number(parsed.failures) || 0,
-                    lockedUntil: Number(parsed.lockedUntil) || 0
-                };
-            } catch {
-                return { failures: 0, lockedUntil: 0 };
-            }
-        }
-
-        function setLoginGuardState(failures, lockedUntil) {
-            try {
-                localStorage.setItem(LOCKOUT_STORAGE_KEY, JSON.stringify({ failures, lockedUntil }));
-            } catch {}
-        }
-
         function sanitizeSafeUrl(rawUrl, fallback = "#") {
             if (!rawUrl || typeof rawUrl !== "string") return fallback;
             const trimmed = rawUrl.trim();
@@ -1590,27 +1521,6 @@
             return null;
         }
 
-        function restoreAdminSessionIfValid() {
-            try {
-                const raw = sessionStorage.getItem(SESSION_AUTH_KEY);
-                if (!raw) return;
-                const parsed = JSON.parse(raw);
-                if (
-                    parsed &&
-                    typeof parsed.proof === "string" &&
-                    constantTimeEqual(parsed.proof, AUTH_CRYPTO.hashHex) &&
-                    Number(parsed.expiresAt) > Date.now()
-                ) {
-                    state.adminProofHash = parsed.proof;
-                    enableAdminMode(false);
-                } else {
-                    sessionStorage.removeItem(SESSION_AUTH_KEY);
-                }
-            } catch {
-                sessionStorage.removeItem(SESSION_AUTH_KEY);
-            }
-        }
-
         // ==================== INITIALIZATION & CLOUD SYNC ====================
 
         async function initApp() {
@@ -1619,26 +1529,6 @@
             renderCurrentDate();
             setupFilterListeners();
             updateShareableUrlDisplay();
-            restoreAdminSessionIfValid();
-
-            setInterval(() => {
-                if (state.isAdmin) {
-                    const raw = sessionStorage.getItem(SESSION_AUTH_KEY);
-                    if (!raw) {
-                        logoutAdmin();
-                        return;
-                    }
-                    try {
-                        const parsed = JSON.parse(raw);
-                        if (!parsed || Number(parsed.expiresAt) <= Date.now()) {
-                            logoutAdmin();
-                            showToast("פג תוקף חיבור המנהל מטעמי אבטחה", "info");
-                        }
-                    } catch {
-                        logoutAdmin();
-                    }
-                }
-            }, 30000);
 
             startLiveTicker();
 
@@ -1658,6 +1548,7 @@
             try {
                 if (unsubSettings) { unsubSettings(); unsubSettings = null; }
                 if (unsubEvents) { unsubEvents(); unsubEvents = null; }
+                if (unsubAuth) { unsubAuth(); unsubAuth = null; }
 
                 const existingApps = getApps();
                 for (const oldApp of existingApps) {
@@ -1668,11 +1559,22 @@
                 db = getFirestore(app);
                 auth = getAuth(app);
 
-                const cred = (typeof __initial_auth_token !== 'undefined' && __initial_auth_token)
-                    ? await signInWithCustomToken(auth, __initial_auth_token)
-                    : await signInAnonymously(auth);
+                // The admin stays signed in until the browser tab is closed.
+                await setPersistence(auth, browserSessionPersistence);
+                await auth.authStateReady();
 
-                currentUser = cred.user;
+                // Keep a restored admin session; everyone else reads as an anonymous visitor.
+                if (!auth.currentUser) {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                }
+
+                currentUser = auth.currentUser;
+                handleAuthStateChange(currentUser);
+                unsubAuth = onAuthStateChanged(auth, handleAuthStateChange);
                 if (currentUser) {
                     state.useCloud = true;
                     updateSyncBadge("מחובר לענן — מתעדכן לכולם", "emerald");
@@ -1697,7 +1599,8 @@
                         pinnedText: String(data.pinnedText || "").slice(0, 1000),
                         quickLinks: normalizeQuickLinksFromSettings(data)
                     };
-                } else {
+                } else if (assertAdminAuthorized()) {
+                    // Only the admin may create the settings document (visitors cannot write).
                     setDoc(settingsRef, DEFAULT_SETTINGS).catch(console.error);
                 }
                 renderPinnedBanner();
@@ -1707,7 +1610,8 @@
             const eventsRef = collection(db, 'artifacts', appId, 'public', 'data', 'course_events');
             unsubEvents = onSnapshot(eventsRef, (snap) => {
                 if (snap.empty) {
-                    if (!localStorage.getItem("aac_bella_seeded_v4")) {
+                    // Only the admin may seed the default events (visitors cannot write).
+                    if (assertAdminAuthorized() && !localStorage.getItem("aac_bella_seeded_v4")) {
                         localStorage.setItem("aac_bella_seeded_v4", "true");
                         DEFAULT_EVENTS.forEach(ev => {
                             const { id, ...rest } = ev;
@@ -2734,12 +2638,23 @@
             });
         }
 
+        function isAdminUser(user) {
+            return Boolean(user && !user.isAnonymous && user.uid === ADMIN_UID);
+        }
+
+        // Decides only what the page shows. Writes are enforced by the Firestore security rules.
         function assertAdminAuthorized() {
-            return (
-                state.isAdmin === true &&
-                typeof state.adminProofHash === "string" &&
-                constantTimeEqual(state.adminProofHash, AUTH_CRYPTO.hashHex)
-            );
+            return state.isAdmin === true && isAdminUser(auth && auth.currentUser);
+        }
+
+        // Runs whenever the Firebase sign-in changes (login, logout, session restored on reload).
+        function handleAuthStateChange(user) {
+            currentUser = user || null;
+            if (isAdminUser(user)) {
+                if (!state.isAdmin) enableAdminMode(false);
+            } else if (state.isAdmin) {
+                disableAdminMode();
+            }
         }
 
         window.openPasswordModal = function() {
@@ -2747,10 +2662,14 @@
                 showToast("אתה כבר מחובר כמנהל", "info");
                 return;
             }
+            if (!state.useCloud || !auth) {
+                showToast("כניסת מנהל דורשת חיבור לענן", "error");
+                return;
+            }
             document.getElementById('admin-password-input').value = '';
             document.getElementById('password-error-msg').classList.add('hidden');
             openModal('password-modal');
-            setTimeout(() => document.getElementById('admin-password-input').focus(), 80);
+            setTimeout(() => document.getElementById('admin-email-input').focus(), 80);
         };
 
         window.togglePasswordVisibility = function() {
@@ -2769,49 +2688,50 @@
             e.preventDefault();
             const errEl = document.getElementById('password-error-msg');
             const errTextEl = document.getElementById('password-error-text');
+            const emailEl = document.getElementById('admin-email-input');
             const inputEl = document.getElementById('admin-password-input');
+            const submitBtn = document.getElementById('admin-login-submit');
 
-            const guard = getLoginGuardState();
-            const now = Date.now();
-            if (guard.lockedUntil > now) {
-                const secsLeft = Math.ceil((guard.lockedUntil - now) / 1000);
-                errTextEl.textContent = `יותר מדי ניסיונות שגויים. נסה שוב בעוד ${secsLeft} שניות.`;
+            if (!auth) {
+                errTextEl.textContent = "אין חיבור לענן, לכן אי אפשר להתחבר כרגע.";
                 errEl.classList.remove('hidden');
                 return;
             }
 
-            const pass = inputEl.value;
-            const computedHash = await derivePasswordHash(pass);
-
-            if (constantTimeEqual(computedHash, AUTH_CRYPTO.hashHex)) {
-                setLoginGuardState(0, 0);
+            submitBtn.disabled = true;
+            try {
+                // Firebase checks the password on its servers and limits repeated failed attempts.
+                const cred = await signInWithEmailAndPassword(auth, emailEl.value.trim(), inputEl.value);
                 inputEl.value = '';
-                errEl.classList.add('hidden');
-                state.adminProofHash = computedHash;
-                closeModal('password-modal');
-                enableAdminMode(true);
-            } else {
-                const nextFailures = guard.failures + 1;
-                if (nextFailures >= MAX_FAILED_ATTEMPTS) {
-                    setLoginGuardState(0, now + LOCKOUT_DURATION_MS);
-                    errTextEl.textContent = "הגישה נחסמה זמנית ל-5 דקות עקב ריבוי ניסיונות שגויים.";
-                } else {
-                    setLoginGuardState(nextFailures, 0);
-                    errTextEl.textContent = `סיסמה שגויה (${nextFailures}/${MAX_FAILED_ATTEMPTS} ניסיונות).`;
+                if (!isAdminUser(cred.user)) {
+                    // A valid account that is not the course admin: leave it and go back to visitor mode.
+                    await signOut(auth);
+                    await signInAnonymously(auth).catch(console.error);
+                    errTextEl.textContent = "לחשבון הזה אין הרשאת עריכה.";
+                    errEl.classList.remove('hidden');
+                    return;
                 }
+                errEl.classList.add('hidden');
+                closeModal('password-modal');
+                handleAuthStateChange(cred.user);
+                showToast("מצב עריכה מאובטח הופעל", "success");
+            } catch (err) {
+                errTextEl.textContent = err && err.code === 'auth/too-many-requests'
+                    ? "יותר מדי ניסיונות שגויים. נסה שוב מאוחר יותר."
+                    : err && err.code === 'auth/network-request-failed'
+                        ? "בעיית רשת. בדוק את החיבור ונסה שוב."
+                        : "מייל או סיסמה שגויים.";
                 errEl.classList.remove('hidden');
                 inputEl.value = '';
                 inputEl.focus();
+            } finally {
+                submitBtn.disabled = false;
             }
         };
 
         function enableAdminMode(notify = true) {
-            if (!constantTimeEqual(state.adminProofHash, AUTH_CRYPTO.hashHex)) return;
+            if (!isAdminUser(auth && auth.currentUser)) return;
             state.isAdmin = true;
-            sessionStorage.setItem(SESSION_AUTH_KEY, JSON.stringify({
-                proof: state.adminProofHash,
-                expiresAt: Date.now() + SESSION_TTL_MS
-            }));
             document.getElementById('admin-toolbar').classList.remove('hidden');
             document.getElementById('header-admin-btn').classList.add('hidden');
             document.getElementById('footer-admin-btn').classList.add('hidden');
@@ -2824,10 +2744,23 @@
             if (notify) showToast("מצב עריכה מאובטח הופעל", "success");
         }
 
-        window.logoutAdmin = function() {
+        // Signs the admin out of Firebase, then continues as an anonymous visitor.
+        window.logoutAdmin = async function() {
+            if (auth) {
+                try {
+                    await signOut(auth);
+                    await signInAnonymously(auth);
+                } catch (err) {
+                    console.error("Sign-out error:", err);
+                }
+            }
+            disableAdminMode();
+            showToast("התנתקת ממצב עריכה", "info");
+        };
+
+        function disableAdminMode() {
+            if (!state.isAdmin) return;
             state.isAdmin = false;
-            state.adminProofHash = "";
-            sessionStorage.removeItem(SESSION_AUTH_KEY);
             document.getElementById('admin-toolbar').classList.add('hidden');
             document.getElementById('header-admin-btn').classList.remove('hidden');
             document.getElementById('footer-admin-btn').classList.remove('hidden');
@@ -2837,8 +2770,7 @@
             });
             renderAll();
             syncStickyOffset();
-            showToast("התנתקת ממצב עריכה", "info");
-        };
+        }
 
         // ==================== DYNAMIC QUICK LINKS MANAGER ====================
 

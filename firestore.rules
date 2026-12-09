@@ -1,0 +1,23 @@
+// Firestore security rules for the course events site.
+// Paste into Firebase Console > Firestore Database > Rules and click Publish.
+// Use the same UID as ADMIN_UID in index.html.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAdmin() {
+      return request.auth != null && request.auth.uid == "O8zPRyBAsYdgrHxa8Kgdoz8NZeH3";
+    }
+
+    // Events (course_events/{id}) and settings (course_settings/main).
+    match /artifacts/{appId}/public/data/{collection}/{docId} {
+      allow read: if collection in ["course_events", "course_settings"];
+      allow write: if isAdmin() && collection in ["course_events", "course_settings"];
+    }
+
+    // Everything else is closed.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
